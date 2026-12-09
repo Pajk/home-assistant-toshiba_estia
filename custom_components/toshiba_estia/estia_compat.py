@@ -100,7 +100,12 @@ async def _refresh_zone_state(device: ToshibaAcDevice) -> None:
 
 
 async def set_zone_temperature(device: ToshibaAcDevice, zone: int, temp_c: int) -> None:
-    await _send_hdu(device, {7 if zone == 1 else 14: _temp_to_raw(int(temp_c))})
+    # Some firmwares ignore a target-only frame; send the active mode together
+    # with the target, the same way _ensure_enabled() does.
+    await _send_hdu(
+        device,
+        {4: _active_mode_raw(device), 7 if zone == 1 else 14: _temp_to_raw(int(temp_c))},
+    )
 
 
 def _active_mode_raw(device: ToshibaAcDevice) -> int:
