@@ -23,6 +23,8 @@ from homeassistant.const import UnitOfEnergy, UnitOfTemperature, UnitOfVolumeFlo
 from homeassistant.helpers.typing import StateType
 
 from .const import DOMAIN
+from .error_codes import ERROR_CODES
+from .estia_compat import _raw_byte
 from .entity import ToshibaAcEntity, ToshibaAcStateEntity
 
 _LOGGER = logging.getLogger(__name__)
@@ -110,6 +112,8 @@ async def async_setup_entry(hass, config_entry, async_add_devices):
             new_devices.append(sensor_entity)
 
         new_devices.append(ToshibaPowerSensor(device))
+        new_devices.append(ToshibaCurveTempSensor(device))
+        new_devices.append(ToshibaErrorCodeSensor(device))
 
     # If we have any new devices, add them
     if new_devices:
@@ -269,3 +273,59 @@ class ToshibaEnumSensor(ToshibaAcStateEntity, SensorEntity):
         if label == "Heat" and self._device.mode == EstiaWaterMode.COOL:
             return "Cool"
         return label
+
+
+class ToshibaCurveTempSensor(ToshibaAcStateEntity, SensorEntity):
+    """Zone 1 water temperature computed from the heating curve (state byte 8)."""
+
+    _attr_native_unit_of_measurement = UnitOfTemperature.CELSIUS
+    _attr_device_class = SensorDeviceClass.TEMPERATURE
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_has_entity_name = True
+    _attr_name = "Zone 1 curve target"
+    _attr_icon = "mdi:chart-bell-curve-cumulative"
+
+    def __init__(self, device: ToshibaAcDevice):
+        super().__init__(device)
+        self._attr_unique_id = f"{device.ac_unique_id}_zone1_curve_target_sensor"
+
+    @property
+    def native_value(self) -> float | None:
+        raw = _raw_byte(self._device, 8)
+        if raw in (None, 0xFF):
+            return None
+        return (raw - 32) / 2
+
+
+class ToshibaErrorCodeSensor(ToshibaAcStateEntity, SensorEntity):
+    """Error code as shown on the remote controller (state bytes 30 and 29)."""
+
+    _attr_has_entity_name = True
+    _attr_name = "Error code"
+    _attr_icon = "mdi:alert-circle-outline"
+
+    def __init__(self, device: ToshibaAcDevice):
+        super().__init__(device)
+        self._attr_unique_id = f"{device.ac_unique_id}_error_code_sensor"
+
+    def _raw_code(self) -> str | None:
+        high = _raw_byte(self._device, 30)
+        low = _raw_byte(self._device, 29)
+        if high is None or low is None:
+            return None
+        return f"{high:02X}{low:02X}"
+
+    @property
+    def native_value(self) -> str | None:
+        code = self._raw_code()
+        if code is None:
+            return None
+        if code in ("0000", "FFFF"):
+            return "OK"
+        return ERROR_CODES.get(code, (code, ""))[0]
+
+    @property
+    def extra_state_attributes(self):
+        code = self._raw_code()
+        remote, unit = ERROR_CODES.get(code or "", ("", ""))
+        return {"raw_code": code, "alarm_unit": unit or None}
