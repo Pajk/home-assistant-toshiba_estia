@@ -17,7 +17,12 @@ from homeassistant.const import ATTR_TEMPERATURE, UnitOfTemperature
 
 from .const import DOMAIN
 from .entity import ToshibaAcStateEntity
-from .estia_compat import set_hvac_mode, set_zone_temperature, set_zones_enabled
+from .estia_compat import (
+    set_hvac_mode,
+    set_zone_temperature,
+    set_zones_enabled,
+    zone_auto_is_on,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -134,6 +139,8 @@ class ToshibaHeatingZone(ToshibaAcStateEntity, ClimateEntity):
         """Return hvac operation ie. heat, cool mode."""
         if not self.is_on:
             return HVACMode.OFF
+        if zone_auto_is_on(self._device):
+            return HVACMode.AUTO
         mode_raw = self._raw_water_mode()
         if mode_raw == 0x05:
             return HVACMode.COOL
@@ -170,6 +177,11 @@ class ToshibaHeatingZone(ToshibaAcStateEntity, ClimateEntity):
     @property
     def target_temperature(self) -> float | None:
         """Return the temperature we try to reach."""
+        if zone_auto_is_on(self._device):
+            # Byte 8: water temperature computed from the heating curve.
+            raw = self._raw_byte(8)
+            if raw not in (None, 0xFF):
+                return (raw - 32) / 2
         return self._device.zone1_target_temperature
 
     @property

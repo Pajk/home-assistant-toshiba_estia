@@ -99,13 +99,26 @@ async def _refresh_zone_state(device: ToshibaAcDevice) -> None:
         pass
 
 
+# CMD_HDU_TO_ESTIA frame layout (1-based), from the Toshiba Home AC Control app
+# (EstiaCmdPayload): 1 DHW on/off, 2 DHW temp, 3 zone on/off, 4 zone mode,
+# 5 zone1 heat water temp, 6 zone2 heat water temp, 7 zone1/2 cool water temp,
+# 8 zone1/2 heat room temp, 9 zone1/2 cool room temp, 10 merit, 11 wifi LED,
+# 12 scheduler, 13-14 error code.
+_CMD_ZONE1_HEAT_WATER = 5
+_CMD_ZONE2_HEAT_WATER = 6
+_CMD_COOL_WATER = 7
+
+
+def _setpoint_byte(mode_raw: int, zone: int) -> int:
+    if mode_raw == 0x05:
+        return _CMD_COOL_WATER
+    return _CMD_ZONE1_HEAT_WATER if zone == 1 else _CMD_ZONE2_HEAT_WATER
+
+
 async def set_zone_temperature(device: ToshibaAcDevice, zone: int, temp_c: int) -> None:
-    # Some firmwares ignore a target-only frame; send the active mode together
-    # with the target, the same way _ensure_enabled() does.
-    await _send_hdu(
-        device,
-        {4: _active_mode_raw(device), 7 if zone == 1 else 14: _temp_to_raw(int(temp_c))},
-    )
+    # The app sends only the setpoint byte for the active mode.
+    mode_raw = _active_mode_raw(device)
+    await _send_hdu(device, {_setpoint_byte(mode_raw, zone): _temp_to_raw(int(temp_c))})
 
 
 def _active_mode_raw(device: ToshibaAcDevice) -> int:
@@ -123,14 +136,14 @@ def _zone1_raw(device: ToshibaAcDevice) -> int:
 
 async def _ensure_enabled(device: ToshibaAcDevice, mode_raw: int) -> None:
     # Most firmwares start circulation only when mode+target are written together.
-    await _send_hdu(device, {4: mode_raw, 7: _zone1_raw(device)})
+    await _send_hdu(device, {4: mode_raw, _setpoint_byte(mode_raw, 1): _zone1_raw(device)})
     await asyncio.sleep(1.0)
     await _refresh_zone_state(device)
     if _water_function_is_on(device):
         return
 
     # Retry same app-like command once.
-    await _send_hdu(device, {4: mode_raw, 7: _zone1_raw(device)})
+    await _send_hdu(device, {4: mode_raw, _setpoint_byte(mode_raw, 1): _zone1_raw(device)})
     await asyncio.sleep(1.0)
     await _refresh_zone_state(device)
     if _water_function_is_on(device):
@@ -140,29 +153,58 @@ async def _ensure_enabled(device: ToshibaAcDevice, mode_raw: int) -> None:
     await _send_hdu(device, {3: 0x03})
     await asyncio.sleep(1.0)
     await _refresh_zone_state(device)
-    await _send_hdu(device, {4: mode_raw, 7: _zone1_raw(device)})
+    await _send_hdu(device, {4: mode_raw, _setpoint_byte(mode_raw, 1): _zone1_raw(device)})
     await asyncio.sleep(1.0)
     await _refresh_zone_state(device)
 
 
-async def set_hvac_mode(device: ToshibaAcDevice, hvac_mode: HVACMode) -> None:
-    if hvac_mode == HVACMode.COOL:
-        ac_mode = ToshibaAcMode.COOL
-        mode_raw = 0x05
-    elif hvac_mode == HVACMode.HEAT:
-        ac_mode = ToshibaAcMode.HEAT
-        mode_raw = 0x06
-    else:
-        ac_mode = ToshibaAcMode.AUTO
-        mode_raw = None
+# State frame (1-based): 7 zone1 set temp, 8 zone1 auto (curve) temp,
+# 11 zone1 auto on/off, 19 merit low byte. Command byte 10 = merit low byte.
+_STATE_ZONE1_AUTO_ON = 11
+_STATE_MERIT_LOW = 19
+_CMD_MERIT_LOW = 10
+_MERIT_AUTO = 0x01
+_MERIT_DHW_BOOST = 0x10
 
-    if mode_raw is not None:
-        await _ensure_enabled(device, mode_raw)
+
+def zone_auto_is_on(device: ToshibaAcDevice) -> bool:
+    return _raw_byte(device, _STATE_ZONE1_AUTO_ON) == 0x01
+
+
+def _merit_low(device: ToshibaAcDevice) -> int:
+    value = _raw_byte(device, _STATE_MERIT_LOW)
+    return 0 if value in (None, 0xFF) else value
+
+
+async def set_zone_auto(device: ToshibaAcDevice, enabled: bool) -> None:
+    """Toggle the weather-compensated (AUTO) setpoint, as the app does."""
+    merit = _merit_low(device)
+    if enabled:
+        await _send_hdu(device, {_CMD_MERIT_LOW: merit | _MERIT_AUTO})
+        return
+    mode_raw = _active_mode_raw(device)
+    await _send_hdu(
+        device,
+        {
+            _CMD_MERIT_LOW: merit & ~_MERIT_AUTO,
+            _setpoint_byte(mode_raw, 1): _zone1_raw(device),
+        },
+    )
+
+
+async def set_hvac_mode(device: ToshibaAcDevice, hvac_mode: HVACMode) -> None:
+    if hvac_mode == HVACMode.AUTO:
+        if not _water_function_is_on(device):
+            await _ensure_enabled(device, _active_mode_raw(device))
+        await set_zone_auto(device, True)
         return
 
-    # AUTO fallback for versions that may support it.
-    if hasattr(device, "set_ac_mode"):
-        await device.set_ac_mode(ac_mode)
+    mode_raw = 0x05 if hvac_mode == HVACMode.COOL else 0x06
+    if zone_auto_is_on(device):
+        await set_zone_auto(device, False)
+        await asyncio.sleep(1.0)
+        await _refresh_zone_state(device)
+    await _ensure_enabled(device, mode_raw)
 
 
 async def set_dhw_temperature(device: ToshibaAcDevice, temp_c: int) -> None:
@@ -174,7 +216,10 @@ async def set_dhw_enabled(device: ToshibaAcDevice, enabled: bool) -> None:
 
 
 async def set_hot_water_booster(device: ToshibaAcDevice, enabled: bool) -> None:
-    await _send_hdu(device, {10: 0x10 if enabled else 0x00})
+    # Keep the other merit bits (AUTO, night setback, ...) as they are.
+    merit = _merit_low(device)
+    value = merit | _MERIT_DHW_BOOST if enabled else merit & ~_MERIT_DHW_BOOST
+    await _send_hdu(device, {_CMD_MERIT_LOW: value})
 
 
 async def set_dhw_operation_mode(device: ToshibaAcDevice, operation_mode: str) -> None:
