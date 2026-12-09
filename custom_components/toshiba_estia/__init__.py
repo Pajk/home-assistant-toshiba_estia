@@ -80,15 +80,33 @@ async def _get_devices_energy_consumption(self, ac_unique_ids):
     }
     if not self.session:
         self.session = aiohttp.ClientSession(headers={"Device-ID": _WAF_DEVICE_ID})
-    async with self.session.post(
-        self.BASE_URL + self.AC_ENERGY_CONSUMPTION_PATH,
-        json=post,
-        headers=headers,
-        timeout=_ENERGY_TIMEOUT,
-    ) as response:
-        if response.status != 200:
-            raise RuntimeError(f"HTTP {response.status}")
-        body = await response.json()
+    # Toshiba's Azure WAF answers this endpoint with 403 seemingly at random
+    # (the same request passed and failed in a live probe), so retry a few
+    # times, alternating with and without the Device-ID header.
+    url = self.BASE_URL + self.AC_ENERGY_CONSUMPTION_PATH
+    statuses = []
+    body = None
+    for attempt in range(4):
+        if attempt:
+            await asyncio.sleep(5 * attempt)
+        if attempt % 2 == 0:
+            session, own = self.session, False
+        else:
+            session, own = aiohttp.ClientSession(), True
+        try:
+            async with session.post(
+                url, json=post, headers=headers, timeout=_ENERGY_TIMEOUT
+            ) as response:
+                statuses.append(response.status)
+                if response.status == 200:
+                    body = await response.json()
+                    break
+        finally:
+            if own:
+                await session.close()
+    _LOGGER.debug("Energy consumption HTTP statuses: %s", statuses)
+    if body is None:
+        raise RuntimeError(f"HTTP {statuses}")
     if not body.get("IsSuccess"):
         raise RuntimeError(body.get("Message") or "IsSuccess false")
     _LOGGER.debug("Energy consumption response: %s", body["ResObj"])
