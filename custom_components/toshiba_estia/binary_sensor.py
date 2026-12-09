@@ -15,7 +15,7 @@ from homeassistant.const import UnitOfEnergy, UnitOfTemperature, UnitOfVolumeFlo
 from homeassistant.helpers.typing import StateType
 
 from .const import DOMAIN
-from .estia_compat import _raw_byte
+from .estia_compat import _raw_byte, zone_auto_is_on
 from .entity import ToshibaAcEntity, ToshibaAcStateEntity
 
 _LOGGER = logging.getLogger(__name__)
@@ -62,6 +62,7 @@ async def async_setup_entry(hass, config_entry, async_add_devices):
             sensor_entity = ToshibaEstiaBinarySensor(sensor, device)
             new_devices.append(sensor_entity)
 
+        new_devices.append(ToshibaEstiaAutoSensor(device))
         for key, name, bit, icon in _MERIT_FLAGS:
             new_devices.append(ToshibaEstiaMeritSensor(device, key, name, bit, icon))
 
@@ -107,7 +108,6 @@ class ToshibaEstiaBinarySensor(ToshibaAcStateEntity, BinarySensorEntity):
 
 # Merit low byte (state byte 19), bits as used by the Toshiba app.
 _MERIT_FLAGS = [
-    ("auto_mode", "Auto (heating curve)", 0x01, "mdi:chart-bell-curve-cumulative"),
     ("frost_protection", "Frost protection", 0x02, "mdi:snowflake-alert"),
     ("silent_mode", "Silent mode", 0x04, "mdi:volume-off"),
     ("night_setback", "Night setback", 0x08, "mdi:weather-night"),
@@ -134,3 +134,19 @@ class ToshibaEstiaMeritSensor(ToshibaAcStateEntity, BinarySensorEntity):
         if raw in (None, 0xFF):
             return None
         return bool(raw & self._bit)
+
+
+class ToshibaEstiaAutoSensor(ToshibaAcStateEntity, BinarySensorEntity):
+    """Zone 1 AUTO (heating curve); the unit reports it in state byte 11."""
+
+    _attr_has_entity_name = True
+    _attr_name = "Auto (heating curve)"
+    _attr_icon = "mdi:chart-bell-curve-cumulative"
+
+    def __init__(self, device: ToshibaAcDevice):
+        super().__init__(device)
+        self._attr_unique_id = f"{device.ac_unique_id}_auto_mode_binary_sensor"
+
+    @property
+    def is_on(self) -> bool | None:
+        return zone_auto_is_on(self._device)
