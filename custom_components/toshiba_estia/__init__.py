@@ -91,7 +91,12 @@ async def _get_devices_energy_consumption(self, ac_unique_ids):
     for attempt in range(6):
         if attempt:
             await asyncio.sleep(2**attempt + random.uniform(0, 0.1))
-        async with self.session.post(
+        # Fresh, cookie-less session per attempt: the shared library session
+        # carries gateway cookies and got 403 every time, while the same
+        # request from a new client (live probe) passed about half the time.
+        async with aiohttp.ClientSession(
+            headers={"Device-ID": _WAF_DEVICE_ID}
+        ) as session, session.post(
             url, json=post, headers=headers, timeout=_ENERGY_TIMEOUT
         ) as response:
             statuses.append(response.status)
