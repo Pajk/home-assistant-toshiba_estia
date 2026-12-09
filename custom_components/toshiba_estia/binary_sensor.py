@@ -63,8 +63,6 @@ async def async_setup_entry(hass, config_entry, async_add_devices):
             new_devices.append(sensor_entity)
 
         new_devices.append(ToshibaEstiaAutoSensor(device))
-        for key, name, bit, icon in _MERIT_FLAGS:
-            new_devices.append(ToshibaEstiaMeritSensor(device, key, name, bit, icon))
 
 
     # If we have any new devices, add them
@@ -104,36 +102,6 @@ class ToshibaEstiaBinarySensor(ToshibaAcStateEntity, BinarySensorEntity):
     def is_on(self) -> bool() | None:
         """Return the value reported by the sensor."""
         return getattr(self._device, self.init_parameters.value)
-
-
-# Merit low byte (state byte 19), bits as used by the Toshiba app.
-_MERIT_FLAGS = [
-    ("frost_protection", "Frost protection", 0x02, "mdi:snowflake-alert"),
-    ("silent_mode", "Silent mode", 0x04, "mdi:volume-off"),
-    ("night_setback", "Night setback", 0x08, "mdi:weather-night"),
-    ("hot_water_boost", "Hot water boost", 0x10, "mdi:water-boiler"),
-    ("anti_bacteria", "Anti bacteria", 0x20, "mdi:bacteria-outline"),
-]
-
-
-class ToshibaEstiaMeritSensor(ToshibaAcStateEntity, BinarySensorEntity):
-    """Estia function flag from the merit byte."""
-
-    _attr_has_entity_name = True
-
-    def __init__(self, device: ToshibaAcDevice, key: str, name: str, bit: int, icon: str):
-        super().__init__(device)
-        self._bit = bit
-        self._attr_name = name
-        self._attr_icon = icon
-        self._attr_unique_id = f"{device.ac_unique_id}_{key}_binary_sensor"
-
-    @property
-    def is_on(self) -> bool | None:
-        raw = _raw_byte(self._device, 19)
-        if raw in (None, 0xFF):
-            return None
-        return bool(raw & self._bit)
 
 
 class ToshibaEstiaAutoSensor(ToshibaAcStateEntity, BinarySensorEntity):

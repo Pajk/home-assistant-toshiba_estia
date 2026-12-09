@@ -83,7 +83,7 @@ async def _get_devices_energy_consumption(self, ac_unique_ids):
 
 ToshibaAcHttpApi.get_devices_energy_consumption = _get_devices_energy_consumption
 
-PLATFORMS = ["climate",  "sensor",  "water_heater", "binary_sensor"]
+PLATFORMS = ["climate", "sensor", "water_heater", "binary_sensor", "switch"]
 
 TEMPERATURE_REFRESH = datetime.timedelta(minutes=5)
 

@@ -164,7 +164,11 @@ _STATE_ZONE1_AUTO_ON = 11
 _STATE_MERIT_LOW = 19
 _CMD_MERIT_LOW = 10
 _MERIT_AUTO = 0x01
+_MERIT_FROST_PROTECTION = 0x02
+_MERIT_SILENT = 0x04
+_MERIT_NIGHT_SETBACK = 0x08
 _MERIT_DHW_BOOST = 0x10
+_MERIT_ANTI_BACTERIA = 0x20
 
 
 def zone_auto_is_on(device: ToshibaAcDevice) -> bool:
@@ -215,11 +219,19 @@ async def set_dhw_enabled(device: ToshibaAcDevice, enabled: bool) -> None:
     await _send_hdu(device, {1: 0x0C if enabled else 0x08})
 
 
-async def set_hot_water_booster(device: ToshibaAcDevice, enabled: bool) -> None:
-    # Keep the other merit bits (AUTO, night setback, ...) as they are.
+async def set_merit_flag(device: ToshibaAcDevice, bit: int, enabled: bool) -> None:
+    """Set one function flag in the merit byte, keeping the others (as the app does)."""
     merit = _merit_low(device)
-    value = merit | _MERIT_DHW_BOOST if enabled else merit & ~_MERIT_DHW_BOOST
+    value = merit | bit if enabled else merit & ~bit
+    # The unit reports AUTO in state byte 11, not in the merit byte; the app
+    # re-adds the AUTO bit so a function toggle does not switch AUTO off.
+    if zone_auto_is_on(device):
+        value |= _MERIT_AUTO
     await _send_hdu(device, {_CMD_MERIT_LOW: value})
+
+
+async def set_hot_water_booster(device: ToshibaAcDevice, enabled: bool) -> None:
+    await set_merit_flag(device, _MERIT_DHW_BOOST, enabled)
 
 
 async def set_dhw_operation_mode(device: ToshibaAcDevice, operation_mode: str) -> None:
