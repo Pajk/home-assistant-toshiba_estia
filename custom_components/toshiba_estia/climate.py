@@ -170,8 +170,12 @@ class ToshibaHeatingZone(ToshibaAcStateEntity, ClimateEntity):
     @property
     def current_temperature(self) -> float | None:
         """Return the current temperature."""
-        # Estia does not expose a reliable room temperature per zone.
-        # Returning target avoids HomeKit's default 21.0°C fallback.
+        # The zone is controlled by water temperature; the app shows the water
+        # heat exchanger outlet (TWO) as the output water temperature.
+        two = getattr(self._device, "two_temperature", None)
+        if two is not None:
+            return two
+        # Fallback avoids HomeKit's default 21.0°C.
         return self.target_temperature
 
     @property
