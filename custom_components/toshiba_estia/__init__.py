@@ -14,6 +14,7 @@ from toshiba_estia.utils.http_api import ToshibaAcHttpApi
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryNotReady
+from homeassistant.helpers.event import async_track_time_interval
 
 from .const import DOMAIN
 
@@ -83,6 +84,8 @@ async def _get_devices_energy_consumption(self, ac_unique_ids):
 ToshibaAcHttpApi.get_devices_energy_consumption = _get_devices_energy_consumption
 
 PLATFORMS = ["climate",  "sensor",  "water_heater", "binary_sensor"]
+
+TEMPERATURE_REFRESH = datetime.timedelta(minutes=5)
 
 SETUP_TIMEOUT = 60  # seconds — Azure IoT MQTT negotiation needs time at startup
 
@@ -169,6 +172,20 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     hass.data[DOMAIN][entry.entry_id] = device_manager
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+
+    async def _refresh_sensor_temperatures(_now) -> None:
+        # Water temperatures only arrive with CMD_HEARTBEAT_ESTIA, which the
+        # cloud rarely sends. The app reloads them over HTTP, so do the same.
+        for device in await device_manager.get_devices():
+            try:
+                await device.load_additional_device_info()
+                await device.state_changed()
+            except Exception as ex:  # cloud hiccups must not break the timer
+                _LOGGER.debug("Refreshing Estia temperatures failed: %s", ex)
+
+    entry.async_on_unload(
+        async_track_time_interval(hass, _refresh_sensor_temperatures, TEMPERATURE_REFRESH)
+    )
 
     return True
 
