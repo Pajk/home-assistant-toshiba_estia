@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import datetime
 import logging
 
 import aiohttp
 from toshiba_estia.device_manager import ToshibaAcDeviceManager
+from toshiba_estia.device.properties import ToshibaAcDeviceEnergyConsumption
 from toshiba_estia.utils.http_api import ToshibaAcHttpApi
 
 from homeassistant.config_entries import ConfigEntry
@@ -32,6 +34,53 @@ async def _http_connect_with_device_id(self):
 
 
 ToshibaAcHttpApi.connect = _http_connect_with_device_id
+
+
+# The library asks GetGroupACEnergyConsumption for FromUtcTime="2026",
+# Timezone="UTC" and sums the values as integer Wh. The app sends ISO-8601
+# UTC bounds, a Windows timezone name and IsSunday, and the values are kWh.
+_MS_TIMEZONE_BY_OFFSET = {
+    0: "GMT Standard Time",
+    60: "Central Europe Standard Time",
+    120: "E. Europe Standard Time",
+}
+
+
+def _ms_time(value: datetime.datetime) -> str:
+    return value.astimezone(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.0000000Z")
+
+
+async def _get_devices_energy_consumption(self, ac_unique_ids):
+    now = datetime.datetime.now().astimezone()
+    start = now.replace(month=1, day=1, hour=0, minute=0, second=0, microsecond=0)
+    end = now.replace(month=12, day=31, hour=23, minute=59, second=59, microsecond=0)
+    # Standard (winter) offset, as in the app's timezone table.
+    offset_min = int(start.utcoffset().total_seconds() // 60)
+    post = {
+        "ACDeviceUniqueIdList": ac_unique_ids,
+        "Timezone": _MS_TIMEZONE_BY_OFFSET.get(offset_min, "UTC"),
+        "Type": "EnergyYear",
+        "FromUtcTime": _ms_time(start),
+        "ToUtcTime": _ms_time(end),
+        "IsEstia": True,
+        "IsSunday": False,
+    }
+    res = await self.request_api(self.AC_ENERGY_CONSUMPTION_PATH, post=post)
+    _LOGGER.debug("Energy consumption response: %s", res)
+
+    ret = {}
+    for ac in res or []:
+        try:
+            kwh = sum(float(item["Energy"]) for item in ac["EnergyConsumption"] or [])
+        except (KeyError, TypeError, ValueError):
+            continue
+        ret[ac["ACDeviceUniqueId"]] = ToshibaAcDeviceEnergyConsumption(
+            round(kwh * 1000), start.astimezone(datetime.timezone.utc)
+        )
+    return ret
+
+
+ToshibaAcHttpApi.get_devices_energy_consumption = _get_devices_energy_consumption
 
 PLATFORMS = ["climate",  "sensor",  "water_heater", "binary_sensor"]
 
