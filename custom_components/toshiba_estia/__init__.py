@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import datetime
+import random
 import logging
 
 import aiohttp
@@ -80,30 +81,25 @@ async def _get_devices_energy_consumption(self, ac_unique_ids):
     }
     if not self.session:
         self.session = aiohttp.ClientSession(headers={"Device-ID": _WAF_DEVICE_ID})
-    # Toshiba's Azure WAF answers this endpoint with 403 seemingly at random
-    # (the same request passed and failed in a live probe), so retry a few
-    # times, alternating with and without the Device-ID header.
+    # Toshiba's gateway answers this endpoint with 403 at random (a live probe
+    # got 200 and 403 for identical requests). Retry like the official app:
+    # up to 5 retries on any non-success status except 401/429, waiting
+    # 2, 4, 8, 16 and 32 s (plus jitter).
     url = self.BASE_URL + self.AC_ENERGY_CONSUMPTION_PATH
     statuses = []
     body = None
-    for attempt in range(4):
+    for attempt in range(6):
         if attempt:
-            await asyncio.sleep(5 * attempt)
-        if attempt % 2 == 0:
-            session, own = self.session, False
-        else:
-            session, own = aiohttp.ClientSession(), True
-        try:
-            async with session.post(
-                url, json=post, headers=headers, timeout=_ENERGY_TIMEOUT
-            ) as response:
-                statuses.append(response.status)
-                if response.status == 200:
-                    body = await response.json()
-                    break
-        finally:
-            if own:
-                await session.close()
+            await asyncio.sleep(2**attempt + random.uniform(0, 0.1))
+        async with self.session.post(
+            url, json=post, headers=headers, timeout=_ENERGY_TIMEOUT
+        ) as response:
+            statuses.append(response.status)
+            if response.status == 200:
+                body = await response.json()
+                break
+            if response.status in (401, 429):
+                break
     _LOGGER.debug("Energy consumption HTTP statuses: %s", statuses)
     if body is None:
         raise RuntimeError(f"HTTP {statuses}")
