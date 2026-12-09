@@ -24,7 +24,7 @@ from homeassistant.helpers.typing import StateType
 
 from .const import DOMAIN
 from .error_codes import ERROR_CODES
-from .estia_compat import _raw_byte
+from .estia_compat import _raw_byte, zone_auto_is_on
 from .entity import ToshibaAcEntity, ToshibaAcStateEntity
 
 _LOGGER = logging.getLogger(__name__)
@@ -276,7 +276,7 @@ class ToshibaEnumSensor(ToshibaAcStateEntity, SensorEntity):
 
 
 class ToshibaCurveTempSensor(ToshibaAcStateEntity, SensorEntity):
-    """Zone 1 water temperature computed from the heating curve (state byte 8)."""
+    """Zone 1 water temperature from the heating curve (state byte 8, AUTO only)."""
 
     _attr_native_unit_of_measurement = UnitOfTemperature.CELSIUS
     _attr_device_class = SensorDeviceClass.TEMPERATURE
@@ -288,6 +288,11 @@ class ToshibaCurveTempSensor(ToshibaAcStateEntity, SensorEntity):
     def __init__(self, device: ToshibaAcDevice):
         super().__init__(device)
         self._attr_unique_id = f"{device.ac_unique_id}_zone1_curve_target_sensor"
+
+    @property
+    def available(self) -> bool:
+        # Outside AUTO, byte 8 only holds the previous manual setpoint.
+        return super().available and zone_auto_is_on(self._device)
 
     @property
     def native_value(self) -> float | None:
