@@ -9,7 +9,8 @@ import logging
 import aiohttp
 from toshiba_estia.device_manager import ToshibaAcDeviceManager
 from toshiba_estia.device.properties import ToshibaAcDeviceEnergyConsumption
-from toshiba_estia.utils.http_api import ToshibaAcHttpApi
+from toshiba_estia.utils import retry_on_exception, retry_with_timeout
+from toshiba_estia.utils.http_api import ToshibaAcHttpApi, ToshibaAcHttpApiError
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
@@ -35,6 +36,19 @@ async def _http_connect_with_device_id(self):
 
 
 ToshibaAcHttpApi.connect = _http_connect_with_device_id
+
+
+# The library wraps every cloud request in a 5 s timeout and backs off up to
+# 60 s (times the attempt) between retries. Toshiba's API often needs a few
+# seconds, so a single slow answer pushed setup past SETUP_TIMEOUT ("Failed to
+# fetch devices") and HA retried much later. Re-wrap the undecorated request
+# with a longer timeout and short backoffs.
+_raw_request_api = ToshibaAcHttpApi.request_api.__wrapped__.__wrapped__
+ToshibaAcHttpApi.request_api = retry_with_timeout(timeout=20, retries=2, backoff=5)(
+    retry_on_exception(exceptions=ToshibaAcHttpApiError, retries=2, backoff=5)(
+        _raw_request_api
+    )
+)
 
 
 # GetGroupACEnergyConsumption for a whole year can take longer than the
